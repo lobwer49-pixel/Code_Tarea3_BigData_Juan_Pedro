@@ -1,0 +1,108 @@
+pip install kafka-python
+--------------------------------------------------------------------------
+wget https://downloads.apache.org/kafka/3.7.2/kafka_2.12-3.7.2.tgz
+--------------------------------------------------------------------------
+tar -xzf kafka_2.12-3.7.2.tgz
+--------------------------------------------------------------------------
+sudo mv kafka_2.12-3.7.2.tgz /opt/Kafka
+--------------------------------------------------------------------------
+sudo /opt/Kafka/bin/zookeeper-server-start.sh /opt/Kafka/config/zookeeper.properties &
+--------------------------------------------------------------------------
+sudo /opt/Kafka/bin/kafka-server-start.sh /opt/Kafka/config/server.properties &
+--------------------------------------------------------------------------
+/opt/Kafka/bin/kafka-topics.sh --create --bootstrap-server localhost:9092 --replication-factor 1 --partitions 1 --topic mental_data
+--------------------------------------------------------------------------
+nano kafka_producer.py
+--------------------------------------------------------------------------
+nano spark_streaming_consumer.py
+--------------------------------------------------------------------------
+# Productor Kafka para Mental Health Dataset
+import time
+import json
+import random
+from kafka import KafkaProducer
+
+# Valores posibles
+genders = ["Masculino", "Femenino"]
+countries = ["EE.UU", "Reino Unido", "Canadá", "Países Bajos"]
+occupations = ["Ama de casa", "Trabajando", "Estudiante"]
+
+# Generador de datos simulados
+def generate_mental_health_data():
+    return {
+        "gender": random.choice(genders),
+        "country": random.choice(countries),
+        "occupation": random.choice(occupations),
+        "timestamp": int(time.time())
+    }
+
+# Configuración del productor Kafka
+producer = KafkaProducer( bootstrap_servers=['localhost:9092'],
+ value_serializer=lambda x: json.dumps(x).encode('utf-8')
+)
+
+
+# Envío continuo de datos
+while True:
+    mental_data = generate_mental_health_data()
+    producer.send('mental_data', value=mental_data)
+    print(f"Sent: {mental_data}")
+    time.sleep(1)
+
+--------------------------------------------------------------------------
+nano spark_streaming_consumer.py
+--------------------------------------------------------------------------
+
+# Consumidor Spark Streaming para Mental Health Dataset
+from pyspark.sql import SparkSession
+from pyspark.sql.functions import from_json, col, window, count
+from pyspark.sql.types import StructType, StructField, StringType, TimestampType
+
+# Crear sesión de Spark
+spark = SparkSession.builder \
+    .appName("MentalHealthDataStreaming") \
+    .getOrCreate()
+
+spark.sparkContext.setLogLevel("WARN")
+
+# Esquema de los datos
+schema = StructType([
+    StructField("gender", StringType()),
+    StructField("country", StringType()),
+    StructField("occupation", StringType()),
+    StructField("timestamp", TimestampType())
+])
+
+# Leer desde Kafka
+df = spark \
+    .readStream \
+    .format("kafka") \
+    .option("kafka.bootstrap.servers", "localhost:9092") \
+    .option("subscribe", "mental_data") \
+    .load()
+
+# Parsear JSON
+parsed_df = df.select(from_json(col("value").cast("string"), schema).alias("data")).select("data.*")
+
+# Agrupar por ventana de 1 minuto, género y país
+windowed_stats = parsed_df \
+    .groupBy(window(col("timestamp"), "1 minute"), col("gender"), col("country")) \
+    .agg(count("*").alias("count"))
+
+# Mostrar en consola
+query = windowed_stats \
+    .writeStream \
+    .outputMode("complete") \
+    .format("console") \
+    .start()
+
+query.awaitTermination()
+
+
+.---------------------------------------------------------
+python3 kafka_producer.py
+----------------------------------------------------------
+spark-submit --packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3 spark_streaming_consumer.py
+
+http://192.168.1.68:4040 
+
